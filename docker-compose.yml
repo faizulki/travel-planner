@@ -8,7 +8,8 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:3000,http://localhost:3001}
       DATABASE_URL: sqlite:////app/data/hotel_recommendation.db
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-terra}
+      OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-low}
       DEBUG: ${DEBUG:-false}
       STAY22_AID: ${STAY22_AID:-travelplannerbro}
       STAY22_CAMPAIGN: ${STAY22_CAMPAIGN:-travelplanner_chat}

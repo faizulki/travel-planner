@@ -8,7 +8,6 @@ import logging
 from datetime import date
 from typing import Dict, List, Any, Optional
 from openai import OpenAI
-from openai import RateLimitError, APIError
 from app.config import settings
 from app.schemas.recommendation import (
     ChatGPTParameterExtractionResponse,
@@ -16,6 +15,18 @@ from app.schemas.recommendation import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Older model families take `temperature` + `max_tokens`. Everything newer
+# (o-series, gpt-5+, gpt-6.1-terra) is a reasoning model: it rejects those and
+# takes `max_completion_tokens` + `reasoning_effort` instead.
+_CLASSIC_MODEL_PREFIXES = ("gpt-4", "gpt-3.5")
+# Reasoning tokens count against max_completion_tokens; leave room for them so
+# the answer isn't cut off (we only pay for tokens actually used).
+_REASONING_TOKEN_BUDGET = 4000
+
+
+def _is_reasoning_model(model: str) -> bool:
+    return not model.lower().startswith(_CLASSIC_MODEL_PREFIXES)
 
 
 class ChatGPTService:
@@ -25,10 +36,40 @@ class ChatGPTService:
         self.api_key = settings.openai_api_key
         self.model = settings.openai_model
         if self.api_key:
-            self.client = OpenAI(api_key=self.api_key)
+            # Fail a slow call fast (then fall back) instead of hanging the
+            # search; two calls stay under the gateway's 120s timeout.
+            self.client = OpenAI(api_key=self.api_key, timeout=30.0, max_retries=1)
         else:
             self.client = None
             logger.warning("OpenAI API key is not configured. ChatGPT features will not work.")
+
+    def _json_completion(
+        self, system: str, prompt: str, max_output_tokens: int, temperature: float
+    ) -> Any:
+        """Run one JSON-mode chat completion and return the parsed JSON."""
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+        }
+        if _is_reasoning_model(self.model):
+            kwargs["max_completion_tokens"] = max_output_tokens + _REASONING_TOKEN_BUDGET
+            if settings.openai_reasoning_effort:
+                kwargs["reasoning_effort"] = settings.openai_reasoning_effort
+        else:
+            kwargs["max_tokens"] = max_output_tokens
+            kwargs["temperature"] = temperature
+
+        choice = self.client.chat.completions.create(**kwargs).choices[0]
+        content = (choice.message.content or "").strip()
+        if not content:
+            raise ValueError(f"empty response from {self.model} (finish_reason={choice.finish_reason})")
+        if content.startswith("```"):  # tolerate a fenced ```json block
+            content = content.strip("`").removeprefix("json").strip()
+        return json.loads(content)
     
     def extract_search_parameters(self, user_demand: str) -> ChatGPTParameterExtractionResponse:
         """
@@ -66,49 +107,20 @@ Notes: Resolve relative dates from today. Budgets are per night (divide a total 
             return self._fallback_extract_parameters(user_demand)
 
         try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": "Extract hotel search parameters. Return JSON only."},
-                    {"role": "user", "content": prompt}
-                ],
+            data = self._json_completion(
+                system="Extract hotel search parameters. Return JSON only.",
+                prompt=prompt,
+                max_output_tokens=300,
                 temperature=0.3,
-                response_format={"type": "json_object"},
-                max_tokens=300  # Limit response length
             )
-            
-            content = response.choices[0].message.content
-            logger.info(f"ChatGPT parameter extraction response: {content}")
-            
-            # Parse JSON response
-            try:
-                params_dict = json.loads(content)
-                return ChatGPTParameterExtractionResponse(**params_dict)
-            except json.JSONDecodeError as e:
-                logger.error(f"Failed to parse ChatGPT JSON response: {e}")
-                logger.error(f"Response content: {content}")
-                # Fallback: try to extract JSON from markdown code blocks
-                if "```json" in content:
-                    json_start = content.find("```json") + 7
-                    json_end = content.find("```", json_start)
-                    content = content[json_start:json_end].strip()
-                    params_dict = json.loads(content)
-                    return ChatGPTParameterExtractionResponse(**params_dict)
-                raise
-            
-        except (RateLimitError, APIError) as e:
-            error_str = str(e)
-            # Check if it's a quota/rate limit error
-            if "insufficient_quota" in error_str.lower() or "429" in error_str or "rate_limit" in error_str.lower() or isinstance(e, RateLimitError):
-                logger.warning(f"ChatGPT quota/rate limit exceeded, using fallback parameter extraction: {e}")
-                # Fallback to simple rule-based extraction
-                return self._fallback_extract_parameters(user_demand)
-            logger.error(f"ChatGPT API error: {e}")
-            raise
+            logger.info(f"Parameter extraction response: {data}")
+            return ChatGPTParameterExtractionResponse(**data)
         except Exception as e:
-            logger.error(f"Unexpected error calling ChatGPT API: {e}")
-            raise
-    
+            # Quota, auth, unsupported parameter, bad JSON: keep the site
+            # working with rule-based extraction rather than failing the search.
+            logger.error(f"Parameter extraction with {self.model} failed, using rule-based fallback: {e}")
+            return self._fallback_extract_parameters(user_demand)
+
     def recommend_hotels(
         self,
         user_demand: str,
@@ -167,18 +179,13 @@ Return JSON only, shaped like:
 {json.dumps(example)}"""
 
         try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": "You are an expert hotel advisor. Recommend real hotels only. Return JSON only."},
-                    {"role": "user", "content": prompt},
-                ],
+            data = self._json_completion(
+                system="You are an expert hotel advisor. Recommend real hotels only. Return JSON only.",
+                prompt=prompt,
+                max_output_tokens=1200,
                 temperature=0.4,
-                response_format={"type": "json_object"},
-                max_tokens=1200,
             )
-            content = response.choices[0].message.content or ""
-            hotels = clean_recommendations(json.loads(content), limit=limit)
+            hotels = clean_recommendations(data, limit=limit)
             logger.info(f"Model recommended {len(hotels)} hotels for {params.location!r}")
             return hotels
         except Exception as e:
