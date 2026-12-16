@@ -20,7 +20,10 @@ class Settings(BaseSettings):
     
     # OpenAI settings
     openai_api_key: str = ""
-    openai_model: str = "gpt-4o-mini"  # Can use gpt-4o-mini, gpt-4, or gpt-3.5-turbo
+    openai_model: str = "gpt-6.1-terra"
+    # Reasoning models only (none/low/medium/high/...): higher is slower and
+    # costs more. "" sends nothing, i.e. the model's own default.
+    openai_reasoning_effort: str = "low"
     
     # Stay22 affiliate settings (https://dev.stay22.com/docs/allez)
     # When stay22_aid is set, every recommended hotel's booking URL becomes a

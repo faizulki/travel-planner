@@ -29,14 +29,16 @@ the booking site and in the map.
 
 ```env
 OPENAI_API_KEY=...              # required for hotel suggestions
-OPENAI_MODEL=gpt-4o-mini
+OPENAI_MODEL=gpt-6.1-terra      # gpt-4o-mini etc. also work
+OPENAI_REASONING_EFFORT=low     # reasoning models only
 STAY22_AID=travelplannerbro     # affiliate ID used in every link
 ```
 
 ## Without OpenAI, or when it fails
 
-- **No API key, or rate-limited during extraction:** a rule-based extractor
-  (`_fallback_extract_parameters`) still finds common destinations and budgets.
+- **No API key, or any OpenAI error during extraction** (quota, bad key,
+  unsupported model): a rule-based extractor (`_fallback_extract_parameters`)
+  still finds common destinations and budgets. The error is logged.
 - **No API key, or any error while recommending:** no hotel cards come back.
   The response still has the Stay22 map and a message pointing to it.
 - **No destination in the request:** no hotels and no map. The message asks the

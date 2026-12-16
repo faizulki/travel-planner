@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -160,7 +161,8 @@ class _FakeCompletions:
         if self.error:
             raise self.error
         msg = type("Msg", (), {"content": self.content})
-        return type("Resp", (), {"choices": [type("Choice", (), {"message": msg})]})
+        choice = type("Choice", (), {"message": msg, "finish_reason": "stop"})
+        return type("Resp", (), {"choices": [choice]})
 
 
 def _service_with(completions):
@@ -197,3 +199,78 @@ def test_recommend_hotels_degrades_to_empty_on_errors():
     params = SearchParameters(location="Paris")
     assert _service_with(_FakeCompletions(error=RuntimeError("boom"))).recommend_hotels("x", params) == []
     assert _service_with(_FakeCompletions(content="not json")).recommend_hotels("x", params) == []
+
+
+_ONE_HOTEL = '{"hotels": [{"name": "Hotel Fabric", "city": "Paris"}]}'
+
+
+def test_reasoning_model_request_shape():
+    from app.schemas.recommendation import SearchParameters
+
+    completions = _FakeCompletions(content=_ONE_HOTEL)
+    service = _service_with(completions)
+    service.model = "gpt-6.1-terra"
+    service.recommend_hotels("x", SearchParameters(location="Paris"))
+
+    kwargs = completions.calls[0]
+    assert kwargs["model"] == "gpt-6.1-terra"
+    assert kwargs["reasoning_effort"] == "low"
+    assert kwargs["max_completion_tokens"] > 1200  # room for reasoning tokens
+    assert "temperature" not in kwargs and "max_tokens" not in kwargs
+
+
+def test_classic_model_request_shape():
+    from app.schemas.recommendation import SearchParameters
+
+    completions = _FakeCompletions(content=_ONE_HOTEL)
+    service = _service_with(completions)
+    service.model = "gpt-4o-mini"
+    service.recommend_hotels("x", SearchParameters(location="Paris"))
+
+    kwargs = completions.calls[0]
+    assert kwargs["max_tokens"] == 1200 and kwargs["temperature"] == 0.4
+    assert "reasoning_effort" not in kwargs and "max_completion_tokens" not in kwargs
+
+
+def test_openai_sdk_sends_reasoning_params():
+    """The real SDK (not a fake) must put the new params in the HTTP body."""
+    import httpx
+    from openai import OpenAI
+
+    from app.services.chatgpt_service import ChatGPTService
+
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "c1", "object": "chat.completion", "created": 0, "model": "gpt-6.1-terra",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": '{"location": "Kyoto, Japan"}'}}],
+        })
+
+    service = ChatGPTService()
+    service.model = "gpt-6.1-terra"
+    service.client = OpenAI(api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+    assert service.extract_search_parameters("ryokan in Kyoto").location == "Kyoto, Japan"
+    body = sent[0]
+    assert body["model"] == "gpt-6.1-terra"
+    assert body["reasoning_effort"] == "low"
+    assert body["max_completion_tokens"] == 300 + 4000
+    assert body["response_format"] == {"type": "json_object"}
+    assert "temperature" not in body and "max_tokens" not in body
+
+
+def test_extraction_falls_back_to_rules_on_openai_error():
+    service = _service_with(_FakeCompletions(error=RuntimeError("unsupported parameter")))
+    assert service.extract_search_parameters("hotel in Paris").location == "Paris"
+
+
+def test_empty_or_fenced_model_output():
+    from app.schemas.recommendation import SearchParameters
+
+    params = SearchParameters(location="Paris")
+    assert _service_with(_FakeCompletions(content="")).recommend_hotels("x", params) == []
+    fenced = "```json\n" + _ONE_HOTEL + "\n```"
+    assert [h["name"] for h in _service_with(_FakeCompletions(content=fenced)).recommend_hotels("x", params)] == ["Hotel Fabric"]
