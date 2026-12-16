@@ -2,18 +2,19 @@
 API endpoints for hotel recommendations
 """
 import logging
+import re
+from typing import Any, Dict, List
+
 from fastapi import APIRouter, HTTPException, Depends
+
 from app.schemas.recommendation import (
+    HotelInfo,
     RecommendationRequest,
     RecommendationResponse,
-    SearchParameters
+    SearchParameters,
 )
 from app.services.chatgpt_service import ChatGPTService
-from app.services.booking_service import BookingService
-from app.database import get_db
-from app.crud import hotel as hotel_crud
 from app.utils.stay22 import build_stay22_link, build_stay22_map_url
-from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -25,141 +26,96 @@ def get_chatgpt_service() -> ChatGPTService:
     return ChatGPTService()
 
 
-def get_booking_service() -> BookingService:
-    """Dependency to get Booking.com service instance"""
-    return BookingService()
+def _hotel_id(name: str, used: set) -> str:
+    """Stable, URL-safe id from the hotel name (unique within one response)."""
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "hotel"
+    hotel_id, n = base, 2
+    while hotel_id in used:
+        hotel_id, n = f"{base}-{n}", n + 1
+    used.add(hotel_id)
+    return hotel_id
 
 
+def _to_hotel_infos(recommendations: List[Dict[str, Any]], params: SearchParameters) -> List[HotelInfo]:
+    used_ids: set = set()
+    return [
+        HotelInfo(
+            hotel_id=_hotel_id(rec["name"], used_ids),
+            name=rec["name"],
+            area=rec.get("area"),
+            city=rec.get("city"),
+            country=rec.get("country"),
+            price_level=rec.get("price_level"),
+            description=rec.get("why"),
+            amenities=rec.get("highlights") or [],
+            # Stay22 Allez link: hotel name + area + the user's dates/guests.
+            url=build_stay22_link(rec, params),
+        )
+        for rec in recommendations
+    ]
+
+
+# Plain `def`: the OpenAI client is blocking, so FastAPI runs this in a thread
+# pool instead of stalling the event loop for every other request.
 @router.post("/recommend", response_model=RecommendationResponse)
-async def recommend_hotels(
+def recommend_hotels(
     request: RecommendationRequest,
-    db: Session = Depends(get_db),
     chatgpt_service: ChatGPTService = Depends(get_chatgpt_service),
-    booking_service: BookingService = Depends(get_booking_service)
 ):
     """
-    Get hotel recommendations based on user's natural language demand
-    
-    Workflow:
-    1. Receive user demand sentence
-    2. Send to ChatGPT to extract search parameters (location, dates, budget, etc.)
-    3. Call Booking.com API with extracted parameters
-    4. Send Booking.com results to ChatGPT to filter/match hotels with user demand
-    5. Return filtered and ranked hotel recommendations
+    Recommend real hotels for the user's natural language request.
+
+    1. ChatGPT extracts the search (destination, dates, guests, budget).
+    2. ChatGPT recommends real hotels that fit, with a price level instead of
+       a price (we have no live rates until the Stay22 Accommodations API).
+    3. Each hotel gets a Stay22 Allez link and the response carries a Stay22
+       map of the destination, where users see live prices and availability.
     """
     try:
-        # Step 1: Extract search parameters using ChatGPT
-        logger.info(f"=== NEW REQUEST === Extracting parameters from user demand: {request.user_demand}")
-        extracted_params = chatgpt_service.extract_search_parameters(request.user_demand)
-        
-        # Convert to SearchParameters schema
+        logger.info(f"=== NEW REQUEST === {request.user_demand!r}")
+        extracted = chatgpt_service.extract_search_parameters(request.user_demand)
         search_params = SearchParameters(
-            location=extracted_params.location,
-            check_in=extracted_params.check_in,
-            check_out=extracted_params.check_out,
-            budget_min=extracted_params.budget_min,
-            budget_max=extracted_params.budget_max,
-            adults=extracted_params.adults or 1,
-            children=extracted_params.children or 0,
-            rooms=extracted_params.rooms or 1,
-            preferences=extracted_params.preferences or []
+            location=extracted.location,
+            check_in=extracted.check_in,
+            check_out=extracted.check_out,
+            budget_min=extracted.budget_min,
+            budget_max=extracted.budget_max,
+            adults=extracted.adults or 1,
+            children=extracted.children or 0,
+            rooms=extracted.rooms or 1,
+            preferences=extracted.preferences or [],
+            currency=extracted.currency,
+            budget_max_usd=extracted.budget_max_usd,
+            property_type=extracted.property_type,
         )
-        
         logger.info(f"Extracted parameters: {search_params.model_dump()}")
-        
-        # Step 2: Search hotels using Booking.com API
-        logger.info("Searching hotels via Booking.com API...")
-        hotels = booking_service.search_hotels(search_params)
-        
-        if not hotels:
+
+        if not search_params.location:
             return RecommendationResponse(
                 user_demand=request.user_demand,
                 extracted_parameters=search_params,
-                matched_hotels=[],
-                total_results=0,
-                message="No hotels found matching your criteria.",
-                stay22_map_url=build_stay22_map_url(search_params),
+                message="Tell me where you'd like to stay (a city, area or region) and I'll suggest some hotels.",
             )
-        
-        logger.info(f"Found {len(hotels)} hotels from Booking.com API")
-        
-        # Step 2.5: Save hotels to database (store full booking.com API response)
-        logger.info("Saving hotels to database...")
-        try:
-            hotel_crud.bulk_create_or_update_hotels(db, hotels)
-            logger.info(f"Saved {len(hotels)} hotels to database")
-        except Exception as e:
-            logger.warning(f"Failed to save hotels to database: {e}. Continuing with in-memory data.")
-        
-        # Step 3: Filter hotels using ChatGPT based on user demand (returns only IDs)
-        logger.info("Filtering hotels using ChatGPT...")
-        matched_hotel_ids = chatgpt_service.filter_hotels_by_demand(
-            user_demand=request.user_demand,
-            hotels=hotels
+
+        hotels = _to_hotel_infos(
+            chatgpt_service.recommend_hotels(request.user_demand, search_params),
+            search_params,
         )
-        
-        logger.info(f"ChatGPT matched {len(matched_hotel_ids)} hotel IDs: {matched_hotel_ids}")
-        
-        # Step 4: Map hotel IDs back to full hotel data
-        # Prioritize fresh API data over database (to avoid stale cached data)
-        matched_hotels = []
-        from app.schemas.recommendation import HotelInfo
-        
-        # Create lookup from in-memory data (fresh from API - this is the source of truth)
-        hotels_by_id = {str(h.get("hotel_id", "")): h for h in hotels if h.get("hotel_id")}
-        
-        for hotel_id in matched_hotel_ids:
-            hotel_data = None
-            
-            # Use fresh API data first (most up-to-date)
-            if hotel_id in hotels_by_id:
-                hotel_data = hotels_by_id[hotel_id]
-                logger.debug(f"Using fresh API data for hotel {hotel_id}")
-            else:
-                # Fallback to database only if not in fresh API results
-                try:
-                    db_hotel = hotel_crud.get_hotel(db, hotel_id)
-                    if db_hotel and db_hotel.booking_data:
-                        hotel_data = db_hotel.booking_data
-                        logger.debug(f"Loaded hotel {hotel_id} from database (not in fresh results)")
-                except Exception as e:
-                    logger.debug(f"Could not load hotel {hotel_id} from database: {e}")
-            
-            if hotel_data:
-                # Create HotelInfo with full raw_data containing complete booking.com response
-                hotel_info = HotelInfo(
-                    hotel_id=str(hotel_data.get("hotel_id", "")),
-                    name=hotel_data.get("name"),
-                    address=hotel_data.get("address"),
-                    city=hotel_data.get("city"),
-                    country=hotel_data.get("country"),
-                    latitude=hotel_data.get("latitude"),
-                    longitude=hotel_data.get("longitude"),
-                    price=hotel_data.get("price"),
-                    currency=hotel_data.get("currency", "EUR"),
-                    rating=hotel_data.get("rating"),
-                    review_score=hotel_data.get("review_score"),
-                    review_count=hotel_data.get("review_count"),
-                    amenities=hotel_data.get("amenities", []),
-                    description=hotel_data.get("description"),
-                    images=hotel_data.get("images", []),
-                    # Stay22 affiliate link when configured, else the provider's own URL
-                    url=build_stay22_link(hotel_data, search_params) or hotel_data.get("url"),
-                    raw_data=hotel_data  # Full booking.com API response as JSON
-                )
-                matched_hotels.append(hotel_info)
-        
-        logger.info(f"Filtered to {len(matched_hotels)} matching hotels")
-        
+        if hotels:
+            found = "1 place that fits" if len(hotels) == 1 else f"{len(hotels)} places that fit"
+            message = f"I found {found} your trip. Check live rates and availability on each one."
+        else:
+            message = "I couldn't pick specific hotels for this search. Browse live options on the map below."
+
         return RecommendationResponse(
             user_demand=request.user_demand,
             extracted_parameters=search_params,
-            matched_hotels=matched_hotels,
-            total_results=len(matched_hotels),
-            message=f"Found {len(matched_hotels)} hotels matching your preferences.",
+            matched_hotels=hotels,
+            total_results=len(hotels),
+            message=message,
             stay22_map_url=build_stay22_map_url(search_params),
         )
-        
+
     except ValueError as e:
         logger.error(f"Configuration error: {e}")
         raise HTTPException(
@@ -178,4 +134,3 @@ async def recommend_hotels(
 async def health_check():
     """Health check endpoint for recommendations service"""
     return {"status": "healthy", "service": "recommendations"}
-

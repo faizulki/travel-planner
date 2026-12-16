@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import ChatPanel from '../components/ChatPanel';
-import HotelCard from '../components/HotelCard';
+import HotelCard, { type Hotel } from '../components/HotelCard';
 import Stay22Map from '../components/Stay22Map';
 
 interface BlogPost {
@@ -16,93 +16,18 @@ interface BlogPost {
   imageUrl: string;
 }
 
-interface Hotel {
-  id: string;
-  name: string;
-  description: string;
-  location: {
-    address: string;
-    city: string;
-    country: string;
-    lat: number;
-    lng: number;
-  };
-  imageUrl: string;
-  price?: string;
-  rating?: number;
-  bookingUrl?: string;
+// Subset of the backend's HotelInfo that the cards use.
+interface BackendHotel {
+  hotel_id?: string | null;
+  name?: string | null;
+  area?: string | null;
+  city?: string | null;
+  country?: string | null;
+  price_level?: number | null;
+  description?: string | null;
+  amenities?: string[] | null;
+  url?: string | null;
 }
-
-// Mock hotel data generator - In a real app, this would call an API
-const generateMockHotels = (query: string): Hotel[] => {
-  // This is a simplified mock - in production, you'd call an AI service or API
-  const mockHotels: Hotel[] = [
-    {
-      id: '1',
-      name: 'Grand Plaza Hotel',
-      description: 'A luxurious hotel located in the heart of the city, offering world-class amenities, elegant rooms, and exceptional service. Perfect for both business and leisure travelers.',
-      location: {
-        address: '123 Main Street',
-        city: 'Paris',
-        country: 'France',
-        lat: 48.8566,
-        lng: 2.3522
-      },
-      imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&h=600&fit=crop',
-      price: '$250/night',
-      rating: 4.8
-    },
-    {
-      id: '2',
-      name: 'Oceanview Resort',
-      description: 'Beautiful beachfront resort with stunning ocean views, infinity pool, spa facilities, and direct beach access. Ideal for a relaxing vacation.',
-      location: {
-        address: '456 Beach Boulevard',
-        city: 'Miami',
-        country: 'USA',
-        lat: 25.7617,
-        lng: -80.1918
-      },
-      imageUrl: 'https://images.unsplash.com/photo-1551882547-ff40c63fe5fa?w=800&h=600&fit=crop',
-      price: '$320/night',
-      rating: 4.9
-    },
-    {
-      id: '3',
-      name: 'City Center Business Hotel',
-      description: 'Modern business hotel in downtown area with conference facilities, high-speed internet, and convenient access to business districts and transportation.',
-      location: {
-        address: '789 Business Avenue',
-        city: 'Tokyo',
-        country: 'Japan',
-        lat: 35.6762,
-        lng: 139.6503
-      },
-      imageUrl: 'https://images.unsplash.com/photo-1551882547-ff40c63fe5fa?w=800&h=600&fit=crop',
-      price: '$180/night',
-      rating: 4.6
-    },
-    {
-      id: '4',
-      name: 'Mountain View Lodge',
-      description: 'Cozy mountain lodge surrounded by nature, offering hiking trails, hot springs, and breathtaking mountain views. Perfect for nature enthusiasts.',
-      location: {
-        address: '321 Mountain Road',
-        city: 'Switzerland',
-        country: 'Switzerland',
-        lat: 46.5197,
-        lng: 6.6323
-      },
-      imageUrl: 'https://images.unsplash.com/photo-1564501049412-61c2a3083791?w=800&h=600&fit=crop',
-      price: '$200/night',
-      rating: 4.7
-    }
-  ];
-
-  // Filter or return hotels based on query (simplified logic)
-  // In a real app, this would be handled by an AI service
-  return mockHotels.slice(0, 3); // Return 3 hotels for demo
-};
 
 // API endpoint for backend
 // Supports both development (full URL) and production (relative path through nginx)
@@ -128,6 +53,7 @@ export default function HomePage() {
   const [isLoading, setIsLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [hotelError, setHotelError] = useState<string | null>(null);
+  const [resultNotice, setResultNotice] = useState<string | null>(null);
   const [stay22Map, setStay22Map] = useState<{ url: string; location: string | null } | null>(null);
   
   // Blog state
@@ -206,73 +132,22 @@ export default function HomePage() {
     }
   };
 
-  // Map backend HotelInfo to frontend Hotel interface
-  const mapBackendHotelToFrontend = (backendHotel: any): Hotel => {
-    // Use raw_data as fallback source for complete booking.com API response
-    const rawData = backendHotel.raw_data || {};
-    const hotel = { ...rawData, ...backendHotel }; // raw_data takes precedence, then explicit fields
-    
-    // Get the first image or use a placeholder
-    // Check multiple possible image field names from booking.com API
-    const images = hotel.images || hotel.imageUrls || hotel.photos || hotel.photo_urls || [];
-    const imageUrl = images && images.length > 0 
-      ? (typeof images[0] === 'string' ? images[0] : images[0].url || images[0].link || '')
-      : 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&h=600&fit=crop';
-    
-    // Format price with proper currency symbol
-    let price: string | undefined = undefined;
-    if (hotel.price) {
-      const currencySymbol = hotel.currency === 'EUR' ? '€' 
-        : hotel.currency === 'USD' ? '$'
-        : hotel.currency === 'GBP' ? '£'
-        : hotel.currency || '$';
-      price = `${currencySymbol}${hotel.price.toFixed(2)}/night`;
-    }
-    
-    // Use rating or review_score, whichever is available
-    const rating = hotel.rating || hotel.review_score || hotel.review_rating;
-    
-    // Build address string - check multiple possible field names
-    const addressParts = [
-      hotel.address || hotel.street || hotel.street_address,
-      hotel.city,
-      hotel.country
-    ].filter(Boolean);
-    const address = addressParts.length > 0 
-      ? addressParts.join(', ')
-      : hotel.city && hotel.country
-      ? `${hotel.city}, ${hotel.country}`
-      : hotel.city || hotel.country || 'Location not specified';
-    
-    // Get coordinates - check multiple possible field names
-    const lat = hotel.latitude || hotel.lat || hotel.coordinates?.lat || hotel.location?.lat || 0;
-    const lng = hotel.longitude || hotel.lng || hotel.coordinates?.lng || hotel.location?.lng || 0;
-    
-    // Get booking.com URL - check multiple possible field names
-    const bookingUrl = hotel.url || hotel.booking_url || hotel.bookingUrl || hotel.link;
-    
-    return {
-      id: hotel.hotel_id || hotel.id || Math.random().toString(36).substr(2, 9),
-      name: hotel.name || 'Unknown Hotel',
-      description: hotel.description || hotel.summary || 'No description available.',
-      location: {
-        address: address,
-        city: hotel.city || '',
-        country: hotel.country || '',
-        lat: lat,
-        lng: lng
-      },
-      imageUrl: imageUrl,
-      price: price,
-      rating: rating ? parseFloat(rating.toFixed(1)) : undefined,
-      bookingUrl: bookingUrl
-    };
-  };
+  // Map backend HotelInfo to the card's Hotel shape
+  const mapBackendHotelToFrontend = (h: BackendHotel, index: number): Hotel => ({
+    id: h.hotel_id || `hotel-${index}`,
+    name: h.name || 'Unnamed hotel',
+    why: h.description || '',
+    location: [h.area, h.city, h.country].filter(Boolean).join(', '),
+    priceLevel: typeof h.price_level === 'number' && h.price_level >= 1 && h.price_level <= 4 ? h.price_level : undefined,
+    highlights: Array.isArray(h.amenities) ? h.amenities : [],
+    bookingUrl: h.url || undefined,
+  });
 
   const handleSendMessage = async (message: string) => {
     setIsLoading(true);
     setHasSearched(true);
     setHotelError(null);
+    setResultNotice(null);
     setHotels([]);
     setStay22Map(null);
     
@@ -301,7 +176,7 @@ export default function HomePage() {
       console.log('Received response:', {
         user_demand: data.user_demand,
         total_results: data.total_results,
-        hotel_ids: (data.matched_hotels || []).map((h: any) => h.hotel_id)
+        hotel_ids: (data.matched_hotels || []).map((h: BackendHotel) => h.hotel_id)
       });
       
       // Map backend hotels to frontend format
@@ -314,18 +189,13 @@ export default function HomePage() {
         });
       }
 
+      setHotels(mappedHotels);
       if (mappedHotels.length === 0) {
-        setHotelError(data.message || 'No hotels found matching your criteria. Try adjusting your search.');
-      } else {
-        setHotels(mappedHotels);
+        setResultNotice(data.message || 'No hotels found. Try a different search.');
       }
     } catch (error) {
       console.error('Error fetching hotel recommendations:', error);
       setHotelError(error instanceof Error ? error.message : 'Failed to fetch hotel recommendations. Please try again.');
-      // Fallback to mock data if API fails (for development)
-      // In production, you might want to show an error message instead
-      // const recommendedHotels = generateMockHotels(message);
-      // setHotels(recommendedHotels);
     } finally {
       setIsLoading(false);
     }
@@ -443,16 +313,34 @@ export default function HomePage() {
           {!isLoading && hasSearched && hotels.length > 0 && (
             <div className="mt-8">
               <h2 
-                className="text-2xl font-bold mb-6 transition-colors"
+                className="text-2xl font-bold mb-2 transition-colors"
                 style={{ color: 'var(--foreground)' }}
               >
                 Recommended Hotels
               </h2>
+              <p
+                className="text-sm mb-6 transition-colors"
+                style={{ color: 'var(--card-text-secondary)' }}
+              >
+                Picked by AI for your request. Check live rates for prices and availability.
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
                 {hotels.map((hotel) => (
                   <HotelCard key={hotel.id} hotel={hotel} />
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* No hotel suggestions (e.g. no destination given): neutral notice, map may still show */}
+          {!isLoading && hasSearched && !hotelError && hotels.length === 0 && (
+            <div className="text-center py-8">
+              <p 
+                className="text-lg transition-colors"
+                style={{ color: 'var(--card-text-secondary)' }}
+              >
+                {resultNotice || 'No hotels found. Try a different search query.'}
+              </p>
             </div>
           )}
 
@@ -504,18 +392,6 @@ export default function HomePage() {
               >
                 Try Again
               </button>
-            </div>
-          )}
-
-          {/* No Results State */}
-          {!isLoading && hasSearched && !hotelError && hotels.length === 0 && (
-            <div className="text-center py-8">
-              <p 
-                className="text-lg transition-colors"
-                style={{ color: 'var(--card-text-secondary)' }}
-              >
-                No hotels found. Try a different search query.
-              </p>
             </div>
           )}
 

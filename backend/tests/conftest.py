@@ -8,7 +8,6 @@ from pathlib import Path
 _tmpdir = tempfile.mkdtemp(prefix="tpb-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmpdir}/test.db"
 os.environ["OPENAI_API_KEY"] = ""
-os.environ["BOOKING_API_KEY"] = ""
 os.environ["STAY22_AID"] = "testaid"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
