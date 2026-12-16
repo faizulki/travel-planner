@@ -1,215 +1,93 @@
-# Hotel Recommendation AI Engine
+# Hotel Recommendation API
 
-## Overview
+## How it works
 
-The AI recommendation engine uses ChatGPT to understand user demands and filter hotel results from Booking.com API. The workflow follows these steps:
+`POST /api/v1/recommendations/recommend` takes the user's request in plain
+language and returns real hotels with Stay22 booking links, plus a Stay22 map.
 
-1. **User Input**: Frontend sends natural language demand to backend
-2. **Parameter Extraction**: ChatGPT analyzes the demand and extracts search parameters (location, dates, budget, preferences)
-3. **Hotel Search**: Backend calls Booking.com API with extracted parameters
-4. **Result Filtering**: ChatGPT filters and ranks hotels based on user demand
-5. **Response**: Backend returns matched hotels sorted by relevance
+1. **Extract the search** (`ChatGPTService.extract_search_parameters`):
+   destination, dates, guests, budget per night (and its currency), whether
+   they want a hotel or a rental, and preferences.
+2. **Recommend hotels** (`ChatGPTService.recommend_hotels`): the model names
+   up to 6 real hotels in the destination that fit the request. Each has an
+   area, a one-line reason, up to 3 highlight tags and a `price_level` from 1
+   (budget) to 4 (luxury). The output is validated by `clean_recommendations`.
+3. **Add Stay22 links** (`app/utils/stay22.py`):
+   - Each hotel gets an Allez link (`/allez/roam`) with `hotelname` and
+     `address` (area, city, country), plus the user's dates and guests. Stay22
+     fuzzy-matches the name and sends the user to the best booking site.
+   - The response gets a map embed URL for the destination. It carries the
+     dates and guests, the budget as `max`, and `showhotels=true` when the user
+     asked for a hotel. `max` is a nightly price in USD, so we use
+     `budget_max_usd`.
 
-## Setup
+We don't quote prices or ratings because we have no live rate feed yet (that
+needs the Stay22 Accommodations API key). Live prices and availability show on
+the booking site and in the map.
 
-### 1. Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-This will install the OpenAI SDK along with other dependencies.
-
-### 2. Configure Environment Variables
-
-Create a `.env` file in the `backend/` directory with the following variables:
+## Configuration
 
 ```env
-# OpenAI Configuration
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_MODEL=gpt-4o-mini  # Options: gpt-4o-mini, gpt-4, gpt-3.5-turbo
-
-# Booking.com API Configuration
-BOOKING_API_KEY=your_booking_api_key_here
-BOOKING_API_URL=https://distribution-xml.booking.com/json
-
-# Other existing settings...
-CORS_ORIGINS=http://localhost:3000,http://localhost:3001
+OPENAI_API_KEY=...              # required for hotel suggestions
+OPENAI_MODEL=gpt-4o-mini
+STAY22_AID=travelplannerbro     # affiliate ID used in every link
 ```
 
-**Note**: 
-- Get your OpenAI API key from: https://platform.openai.com/api-keys
-- Get your Booking.com API credentials from: Booking.com Affiliate Partner Portal
-- If `BOOKING_API_KEY` is not set, the service will return mock data for testing
-- If `OPENAI_API_KEY` is not set, the API will return an error when called
+## Without OpenAI, or when it fails
 
-## API Endpoint
+- **No API key, or rate-limited during extraction:** a rule-based extractor
+  (`_fallback_extract_parameters`) still finds common destinations and budgets.
+- **No API key, or any error while recommending:** no hotel cards come back.
+  The response still has the Stay22 map and a message pointing to it.
+- **No destination in the request:** no hotels and no map. The message asks the
+  user where they want to stay.
 
-### POST `/api/v1/recommendations/recommend`
-
-Get hotel recommendations based on natural language demand.
-
-**Request Body:**
-```json
-{
-  "user_demand": "romantic getaway near lakes in Italy under 200€"
-}
-```
-
-**Response:**
-```json
-{
-  "user_demand": "romantic getaway near lakes in Italy under 200€",
-  "extracted_parameters": {
-    "location": "Italy",
-    "check_in": null,
-    "check_out": null,
-    "budget_min": null,
-    "budget_max": 200.0,
-    "adults": 1,
-    "children": 0,
-    "rooms": 1,
-    "preferences": ["romantic", "near lakes"]
-  },
-  "matched_hotels": [
-    {
-      "hotel_id": "1",
-      "name": "Grand Hotel Lake Como",
-      "address": "123 Main Street, Lake Como",
-      "city": "Lake Como",
-      "country": "Italy",
-      "price": 150.0,
-      "currency": "EUR",
-      "rating": 4.5,
-      "review_score": 8.5,
-      "amenities": ["WiFi", "Pool", "Spa"],
-      "description": "Beautiful hotel...",
-      "url": "https://booking.com/hotel/1"
-    }
-  ],
-  "total_results": 1,
-  "message": "Found 1 hotels matching your preferences."
-}
-```
-
-## Example Usage
-
-### Using curl
+## Example
 
 ```bash
 curl -X POST "http://localhost:8000/api/v1/recommendations/recommend" \
   -H "Content-Type: application/json" \
-  -d '{
-    "user_demand": "luxury hotel in Paris for 2 nights next week, budget 300€"
-  }'
+  -d '{"user_demand": "quiet hotel in Tokyo for 2 adults, under €150 a night"}'
 ```
 
-### Using Python
-
-```python
-import requests
-
-response = requests.post(
-    "http://localhost:8000/api/v1/recommendations/recommend",
-    json={
-        "user_demand": "family-friendly hotel near beach in Spain, under 150€ per night"
-    }
-)
-
-data = response.json()
-print(f"Found {data['total_results']} hotels")
-for hotel in data['matched_hotels']:
-    print(f"- {hotel['name']}: {hotel['price']} {hotel['currency']}")
-```
-
-### Using JavaScript/Fetch
-
-```javascript
-const response = await fetch('http://localhost:8000/api/v1/recommendations/recommend', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
+```json
+{
+  "user_demand": "quiet hotel in Tokyo for 2 adults, under €150 a night",
+  "extracted_parameters": {
+    "location": "Tokyo, Japan",
+    "budget_max": 150.0,
+    "currency": "EUR",
+    "budget_max_usd": 162.0,
+    "adults": 2,
+    "property_type": "hotel",
+    "preferences": ["quiet"]
   },
-  body: JSON.stringify({
-    user_demand: 'romantic getaway near lakes in Italy under 200€'
-  })
-});
-
-const data = await response.json();
-console.log(`Found ${data.total_results} hotels`);
-data.matched_hotels.forEach(hotel => {
-  console.log(`- ${hotel.name}: ${hotel.price} ${hotel.currency}`);
-});
+  "matched_hotels": [
+    {
+      "hotel_id": "hotel-gracery-shinjuku",
+      "name": "Hotel Gracery Shinjuku",
+      "area": "Kabukicho",
+      "city": "Tokyo",
+      "country": "Japan",
+      "price_level": 2,
+      "description": "Why it fits this request...",
+      "amenities": ["Near Shinjuku Station"],
+      "url": "https://www.stay22.com/allez/roam?aid=travelplannerbro&hotelname=Hotel+Gracery+Shinjuku&address=Kabukicho%2C+Tokyo%2C+Japan&adults=2&currency=EUR&campaign=travelplanner_chat"
+    }
+  ],
+  "total_results": 1,
+  "message": "I found 1 place that fits your trip. ...",
+  "stay22_map_url": "https://www.stay22.com/embed/gm?aid=travelplannerbro&address=Tokyo%2C+Japan&...&max=162&currency=EUR&showhotels=true"
+}
 ```
 
-## How It Works
+(The example is shortened: fields that are null or default are omitted.)
 
-### Step 1: Parameter Extraction
+## Tests
 
-ChatGPT receives a prompt like:
-```
-Please extract the exact search parameters from: "romantic getaway near lakes in Italy under 200€"
-```
-
-ChatGPT returns structured JSON with:
-- Location: "Italy"
-- Budget: max 200€
-- Preferences: ["romantic", "near lakes"]
-
-### Step 2: Hotel Search
-
-The backend calls Booking.com API with the extracted parameters:
-- Location: Italy
-- Price max: 200
-- Other filters as applicable
-
-### Step 3: Result Filtering
-
-ChatGPT receives:
-- Original user demand
-- List of hotels from Booking.com
-
-ChatGPT analyzes and returns indices of hotels that match, ordered by relevance.
-
-## Architecture
-
-```
-Frontend (Chat Panel)
-    ↓
-Backend API Endpoint (/api/v1/recommendations/recommend)
-    ↓
-ChatGPT Service (extract_search_parameters)
-    ↓
-Booking Service (search_hotels)
-    ↓
-ChatGPT Service (filter_hotels_by_demand)
-    ↓
-Response to Frontend
-```
-
-## Files Created
-
-- `app/schemas/recommendation.py` - Pydantic schemas for request/response
-- `app/services/chatgpt_service.py` - ChatGPT integration service
-- `app/services/booking_service.py` - Booking.com API integration
-- `app/api/v1/recommendations.py` - API endpoint
-
-## Testing
-
-1. Start the backend server:
 ```bash
-uvicorn app.main:app --reload --port 8000
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q
 ```
 
-2. Visit the API docs: http://localhost:8000/docs
-
-3. Test the endpoint using the Swagger UI or curl
-
-## Notes
-
-- The Booking.com API integration is a placeholder structure. You'll need to adjust it based on Booking.com's actual API documentation and authentication method.
-- The service includes mock data fallback when Booking.com API key is not configured.
-- ChatGPT responses are parsed with error handling and fallbacks.
-- All dates should be in YYYY-MM-DD format.
-- Budget values are in the currency mentioned (defaults to EUR if not specified).
-
+The tests replace OpenAI with fakes, so they need no API key.

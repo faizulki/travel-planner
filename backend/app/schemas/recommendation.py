@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -19,12 +19,30 @@ class SearchParameters(BaseModel):
     children: Optional[int] = Field(0, description="Number of children")
     rooms: Optional[int] = Field(1, description="Number of rooms")
     preferences: Optional[List[str]] = Field(default_factory=list, description="Additional preferences (e.g., 'romantic', 'near beach', 'luxury')")
+    currency: Optional[str] = Field(None, description="ISO 4217 currency the user stated a budget in (e.g. 'EUR')")
+    budget_max_usd: Optional[float] = Field(None, description="budget_max converted to USD per night (Stay22 map filter unit)")
+    property_type: Optional[str] = Field(None, description="'hotel' or 'rental' when the user asked for one specifically")
+
+    # These come from the model and end up in Stay22 URLs: keep only valid values.
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _iso_currency(cls, v: Any) -> Optional[str]:
+        v = v.strip() if isinstance(v, str) else ""
+        return v.upper() if len(v) == 3 and v.isascii() and v.isalpha() else None
+
+    @field_validator("property_type", mode="before")
+    @classmethod
+    def _known_property_type(cls, v: Any) -> Optional[str]:
+        v = v.strip().lower() if isinstance(v, str) else None
+        return v if v in ("hotel", "rental") else None
     
 
 class HotelInfo(BaseModel):
-    """Hotel information from Booking.com API"""
+    """A recommended hotel. ``url`` is its Stay22 booking link."""
     hotel_id: Optional[str] = None
     name: Optional[str] = None
+    area: Optional[str] = None  # neighbourhood / district
+    price_level: Optional[int] = None  # 1 budget .. 4 luxury (no live prices yet)
     address: Optional[str] = None
     city: Optional[str] = None
     country: Optional[str] = None
@@ -63,4 +81,7 @@ class ChatGPTParameterExtractionResponse(BaseModel):
     children: Optional[int] = 0
     rooms: Optional[int] = 1
     preferences: Optional[List[str]] = None
+    currency: Optional[str] = None
+    budget_max_usd: Optional[float] = None
+    property_type: Optional[str] = None
 

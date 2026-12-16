@@ -22,10 +22,6 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"  # Can use gpt-4o-mini, gpt-4, or gpt-3.5-turbo
     
-    # Booking.com API settings
-    booking_api_key: str = ""
-    booking_api_url: str = "https://distribution-xml.booking.com/json"
-
     # Stay22 affiliate settings (https://dev.stay22.com/docs/allez)
     # When stay22_aid is set, every recommended hotel's booking URL becomes a
     # Stay22 Allez link so bookings are attributed to this affiliate account.
@@ -67,6 +63,8 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = False
+        # Don't crash on stale keys in an old .env (e.g. BOOKING_API_KEY).
+        extra = "ignore"
 
 
 settings = Settings()

@@ -42,6 +42,18 @@ def test_link_drops_past_or_inverted_dates():
         assert "checkin" not in q and "checkout" not in q
 
 
+def test_link_address_includes_area():
+    hotel = {"name": "Hotel Gracery Shinjuku", "area": "Shinjuku", "city": "Tokyo", "country": "Japan"}
+    _, q = _qs(build_stay22_link(hotel, SearchParameters(location="Tokyo", currency="usd")))
+    assert q["address"] == "Shinjuku, Tokyo, Japan"
+    assert q["currency"] == "USD"  # user's budget currency when the hotel has none
+
+
+def test_link_area_without_city_keeps_search_location():
+    _, q = _qs(build_stay22_link({"name": "X", "area": "Le Marais"}, SearchParameters(location="Paris")))
+    assert q["address"] == "Le Marais, Paris"
+
+
 def test_link_falls_back_to_search_location():
     _, q = _qs(build_stay22_link({}, SearchParameters(location="Tokyo")))
     assert q["address"] == "Tokyo"
@@ -65,6 +77,22 @@ def test_map_url():
     assert q["campaign"] == "travelplanner_map"
     assert q["rooms"] == "2"
     assert q["checkin"] == params.check_in
+
+
+def test_map_url_budget_and_hotel_filters():
+    params = SearchParameters(location="Paris", budget_max_usd=215.4, currency="EUR", property_type="Hotel")
+    _, q = _qs(build_stay22_map_url(params))
+    assert q["max"] == "215"  # Stay22 reads max as USD per night
+    assert q["currency"] == "EUR"
+    assert q["showhotels"] == "true"
+
+    _, q = _qs(build_stay22_map_url(SearchParameters(location="Paris", property_type="rental")))
+    assert "max" not in q and "currency" not in q and "showhotels" not in q
+
+
+def test_search_params_reject_bad_model_values():
+    params = SearchParameters(currency="euros", property_type="castle")
+    assert params.currency is None and params.property_type is None
 
 
 def test_map_url_requires_location():

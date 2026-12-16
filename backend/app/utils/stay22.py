@@ -1,11 +1,14 @@
 """
-Stay22 Allez deep-link builder.
+Stay22 Allez deep links and map embeds.
 
 Docs: https://dev.stay22.com/docs/allez/parameters
+      https://dev.stay22.com/docs/maps/parameters
 
-Builds an affiliate link that sends the user to the best OTA (``/allez/roam``)
-with the hotel and the user's search pre-filled, attributed to our AID.
+Builds affiliate URLs that send the user to the best OTA (``/allez/roam``) or
+show a live map, with the hotel and the user's search pre-filled, attributed
+to our AID.
 """
+import math
 from datetime import date
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode
@@ -29,6 +32,16 @@ def _valid_date_range(check_in: Optional[str], check_out: Optional[str]) -> bool
     return date.today() <= ci < co
 
 
+def _join_unique(parts) -> str:
+    """Join non-empty parts with ", ", skipping case-insensitive repeats."""
+    seen, out = set(), []
+    for part in parts:
+        if part and part.lower() not in seen:
+            seen.add(part.lower())
+            out.append(part)
+    return ", ".join(out)
+
+
 def build_stay22_link(
     hotel: Dict[str, Any],
     params: SearchParameters,
@@ -48,8 +61,12 @@ def build_stay22_link(
     if hotel.get("name"):
         query["hotelname"] = hotel["name"]
 
-    # City + country gives the best fuzzy-match accuracy; fall back to the searched location.
-    address = ", ".join(p for p in (hotel.get("city"), hotel.get("country")) if p) or params.location
+    # Stay22 fuzzy-matches hotelname within this address, so be as specific as
+    # we can: "area, city, country"; fall back to the searched location.
+    parts = [hotel.get("area"), hotel.get("city"), hotel.get("country")]
+    if not (hotel.get("city") or hotel.get("country")):
+        parts.append(params.location)
+    address = _join_unique(parts)
     if address:
         query["address"] = address
 
@@ -62,8 +79,9 @@ def build_stay22_link(
     if params.children:
         query["children"] = params.children
 
-    if hotel.get("currency"):
-        query["currency"] = hotel["currency"]
+    currency = hotel.get("currency") or params.currency
+    if currency:
+        query["currency"] = currency
 
     campaign = campaign or settings.stay22_campaign
     if campaign:
@@ -105,5 +123,15 @@ def build_stay22_map_url(
         query["children"] = params.children
     if params.rooms and params.rooms > 1:
         query["rooms"] = params.rooms
+
+    # The map's price filter is a nightly amount in USD whatever the display
+    # currency (checked in Stay22's map script), hence budget_max_usd.
+    budget = params.budget_max_usd
+    if budget and math.isfinite(budget) and budget >= 1:
+        query["max"] = round(budget)
+    if params.currency:
+        query["currency"] = params.currency
+    if params.property_type == "hotel":
+        query["showhotels"] = "true"  # hide rentals
 
     return f"{MAP_EMBED_URL}?{urlencode(query)}"

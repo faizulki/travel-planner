@@ -1,173 +1,112 @@
 'use client';
 
-interface Hotel {
+/** A hotel recommended by the AI. No live prices yet: those are on the booking site. */
+export interface Hotel {
   id: string;
   name: string;
-  description: string;
-  location: {
-    address: string;
-    city: string;
-    country: string;
-    lat: number;
-    lng: number;
-  };
-  imageUrl: string;
-  price?: string;
-  rating?: number;
+  /** Why the AI picked it for this request. */
+  why: string;
+  /** "Shinjuku, Tokyo, Japan" */
+  location: string;
+  /** 1 budget .. 4 luxury */
+  priceLevel?: number;
+  highlights: string[];
+  /** Stay22 affiliate link (Allez). */
   bookingUrl?: string;
 }
 
-interface HotelCardProps {
-  hotel: Hotel;
+const PRICE_LABELS = ['Budget', 'Mid-range', 'Upscale', 'Luxury'];
+
+function PriceLevel({ level }: { level: number }) {
+  const label = PRICE_LABELS[level - 1];
+  return (
+    <span
+      className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
+      style={{ border: '1px solid var(--card-border)', color: 'var(--card-text-secondary)' }}
+      title={`${label} (typical nightly rate)`}
+    >
+      <span aria-hidden="true" className="font-semibold tracking-tight">
+        <span style={{ color: 'var(--card-text)' }}>{'$'.repeat(level)}</span>
+        <span className="opacity-40">{'$'.repeat(4 - level)}</span>
+      </span>
+      {label}
+    </span>
+  );
 }
 
-export default function HotelCard({ hotel }: HotelCardProps) {
-  // Generate Google Maps embed URL
-  // Note: For production, you may want to use Google Maps Embed API with an API key
-  const mapsQuery = encodeURIComponent(`${hotel.location.address}, ${hotel.location.city}, ${hotel.location.country}`);
-  const mapsUrl = `https://maps.google.com/maps?q=${mapsQuery}&t=&z=15&ie=UTF8&iwloc=&output=embed`;
-
+export default function HotelCard({ hotel }: { hotel: Hotel }) {
   return (
     <div
-      className="rounded-lg shadow-lg overflow-hidden transition-all hover:shadow-xl flex flex-col h-full"
+      className="rounded-lg shadow-lg transition-all hover:shadow-xl flex flex-col h-full p-6"
       style={{
         backgroundColor: 'var(--card-bg)',
-        borderColor: 'var(--card-border)',
-        borderWidth: '1px',
-        borderStyle: 'solid'
+        border: '1px solid var(--card-border)',
       }}
     >
-      {/* Hotel Image */}
-      <div className="relative h-48 w-full overflow-hidden flex-shrink-0">
-        <img
-          src={hotel.imageUrl}
-          alt={hotel.name}
-          className="w-full h-full object-cover"
-          onError={(e) => {
-            // Fallback to a gradient if image fails to load
-            const target = e.target as HTMLImageElement;
-            target.style.display = 'none';
-            if (target.parentElement) {
-              target.parentElement.style.backgroundColor = 'var(--secondary-blue)';
-            }
-          }}
-        />
-      </div>
-
-      {/* Hotel Information */}
-      <div className="p-6 flex flex-col flex-grow">
-        <div className="flex items-start justify-between mb-3 flex-shrink-0">
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <h3 className="text-xl font-bold line-clamp-2 min-w-0" style={{ color: 'var(--card-text)' }}>
           {hotel.bookingUrl ? (
             <a
               href={hotel.bookingUrl}
               target="_blank"
               rel="sponsored noopener noreferrer"
-              className="text-xl font-bold transition-all line-clamp-2 flex-1 hover:underline cursor-pointer"
-              style={{ 
-                color: 'var(--card-text)',
-                textDecoration: 'none'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.textDecoration = 'underline';
-                e.currentTarget.style.color = 'var(--secondary-blue)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.textDecoration = 'none';
-                e.currentTarget.style.color = 'var(--card-text)';
-              }}
+              className="hover:underline"
             >
               {hotel.name}
             </a>
           ) : (
-            <h3 
-              className="text-xl font-bold transition-colors line-clamp-2 flex-1"
-              style={{ color: 'var(--card-text)' }}
-            >
-              {hotel.name}
-            </h3>
+            hotel.name
           )}
-          {hotel.rating && (
-            <div className="flex items-center gap-1 flex-shrink-0 ml-2">
-              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20" style={{ color: '#fbbf24' }}>
-                <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-              </svg>
-              <span style={{ color: 'var(--card-text)' }}>{hotel.rating}</span>
-            </div>
-          )}
-        </div>
-
-        <p 
-          className="mb-4 transition-colors line-clamp-3 text-sm flex-grow"
-          style={{ color: 'var(--card-text-secondary)' }}
-        >
-          {hotel.description}
-        </p>
-
-        {/* Location and Price - Fixed position before maps */}
-        <div className="space-y-4 flex-shrink-0 mb-4">
-          <div>
-            <p 
-              className="text-sm font-medium mb-1 transition-colors"
-              style={{ color: 'var(--card-text)' }}
-            >
-              Location:
-            </p>
-            <p 
-              className="text-sm transition-colors line-clamp-2"
-              style={{ color: 'var(--card-text-secondary)' }}
-            >
-              {hotel.location.address}, {hotel.location.city}, {hotel.location.country}
-            </p>
-          </div>
-
-          <div className="min-h-[2.5rem] flex items-start">
-            {hotel.price ? (
-              <p 
-                className="text-2xl font-bold transition-colors"
-                style={{ color: 'var(--accent-orange)' }}
-              >
-                {hotel.price}
-              </p>
-            ) : (
-              <p 
-                className="text-2xl font-bold transition-colors opacity-0"
-                style={{ color: 'var(--accent-orange)' }}
-              >
-                $0
-              </p>
-            )}
-          </div>
-
-          {hotel.bookingUrl && (
-            <a
-              href={hotel.bookingUrl}
-              target="_blank"
-              rel="sponsored noopener noreferrer"
-              className="block w-full text-center py-2.5 px-4 rounded-lg font-semibold text-white transition-opacity hover:opacity-90"
-              style={{ backgroundColor: 'var(--accent-orange)' }}
-            >
-              Check availability
-            </a>
-          )}
-        </div>
-
-        {/* Google Maps Embed - Fixed at bottom */}
-        {hotel.location.lat !== 0 && hotel.location.lng !== 0 && (
-          <div className="mt-auto rounded-lg overflow-hidden flex-shrink-0" style={{ border: '1px solid var(--card-border)' }}>
-            <iframe
-              width="100%"
-              height="200"
-              style={{ border: 0 }}
-              loading="lazy"
-              allowFullScreen
-              referrerPolicy="no-referrer-when-downgrade"
-              src={mapsUrl}
-              title={`Map showing ${hotel.name}`}
-            ></iframe>
-          </div>
-        )}
+        </h3>
+        {hotel.priceLevel && <PriceLevel level={hotel.priceLevel} />}
       </div>
+
+      {hotel.location && (
+        <p className="flex items-start gap-1.5 text-sm mb-4" style={{ color: 'var(--card-text-secondary)' }}>
+          <svg className="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span>{hotel.location}</span>
+        </p>
+      )}
+
+      {hotel.why && (
+        <p className="text-sm leading-relaxed mb-4" style={{ color: 'var(--card-text)' }}>
+          {hotel.why}
+        </p>
+      )}
+
+      {hotel.highlights.length > 0 && (
+        <ul className="flex flex-wrap gap-2 mb-4">
+          {hotel.highlights.map((tag) => (
+            <li
+              key={tag}
+              className="rounded-full px-2.5 py-1 text-xs"
+              style={{ backgroundColor: 'var(--background)', color: 'var(--card-text-secondary)', border: '1px solid var(--card-border)' }}
+            >
+              {tag}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {hotel.bookingUrl && (
+        <div className="mt-auto pt-2">
+          <a
+            href={hotel.bookingUrl}
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            className="block w-full text-center py-2.5 px-4 rounded-lg font-semibold text-white transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--accent-orange)' }}
+          >
+            Check live rates
+          </a>
+          <p className="text-xs text-center mt-2" style={{ color: 'var(--card-text-secondary)' }}>
+            Prices and availability on the booking site
+          </p>
+        </div>
+      )}
     </div>
   );
 }
-
